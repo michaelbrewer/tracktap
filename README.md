@@ -6,6 +6,12 @@
 
 TrackTap is a tiny, offline, native Swift menu-bar utility with zero third-party dependencies.
 
+### Settings & Floating HUD (Dark & Light Mode)
+
+| Dark Mode (Settings + Volume HUD) | Light Mode (Settings + Brightness HUD) |
+| :---: | :---: |
+| ![TrackTap Settings in Dark Mode with Volume HUD](docs/screenshots/settings-dark.png) | ![TrackTap Settings in Light Mode with Brightness HUD](docs/screenshots/settings-light.png) |
+
 ## Features
 
 - **4 Configurable Corner Hot Zones (`TL`, `TR`, `BL`, `BR`):** Double-tap any corner to launch/switch to an app (if already running, brings it straight to the front and reopens closed windows) **or** trigger system media controls (**Play / Pause**, **Next Track**, **Previous Track**, **Mute / Unmute**).
