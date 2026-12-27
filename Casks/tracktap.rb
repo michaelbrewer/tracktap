@@ -1,6 +1,6 @@
 cask "tracktap" do
   version "0.1.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "ee217678cd7450686bd11e679c0abbf1e25f40483bb45e39ec94f2877dec7485"
 
   url "https://github.com/michaelbrewer/tracktap/releases/download/v#{version}/TrackTap-#{version}.dmg"
   name "TrackTap"
