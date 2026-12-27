@@ -2,7 +2,7 @@
 
 **Turn the corners and edges of your Mac trackpad into instant app launchers, media keys, and smooth volume/brightness sliders.**
 
-![TrackTap overview showing corner double-tap zones, left-edge brightness swipe, and right-edge volume swipe](docs/screenshots/social-preview.png)
+![TrackTap overview showing corner double-tap zones, left-edge brightness swipe, and right-edge volume swipe](https://cdn.jsdelivr.net/gh/michaelbrewer/tracktap@8391ab6/docs/screenshots/social-preview.png)
 
 TrackTap is a tiny, offline, native Swift menu-bar utility with zero third-party dependencies.
 
@@ -10,7 +10,7 @@ TrackTap is a tiny, offline, native Swift menu-bar utility with zero third-party
 
 | Dark Mode (Settings + Volume HUD) | Light Mode (Settings + Brightness HUD) |
 | :---: | :---: |
-| ![TrackTap Settings in Dark Mode with Volume HUD](docs/screenshots/settings-dark.png) | ![TrackTap Settings in Light Mode with Brightness HUD](docs/screenshots/settings-light.png) |
+| ![TrackTap Settings in Dark Mode with Volume HUD](https://cdn.jsdelivr.net/gh/michaelbrewer/tracktap@8391ab6/docs/screenshots/settings-dark.png) | ![TrackTap Settings in Light Mode with Brightness HUD](https://cdn.jsdelivr.net/gh/michaelbrewer/tracktap@8391ab6/docs/screenshots/settings-light.png) |
 
 ## Features
 
