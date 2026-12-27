@@ -258,12 +258,19 @@ public enum ConfigStore {
     }
 
     /// Loads saved config or falls back cleanly to defaults if missing or unreadable.
+    /// If an existing file cannot be decoded, backs it up to `config.json.corrupt` before falling back so hand edits aren't silently lost.
     public static func load(from url: URL = defaultURL) -> TrackTapConfig {
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(TrackTapConfig.self, from: data) else {
+        guard let data = try? Data(contentsOf: url) else {
             return TrackTapConfig()
         }
-        return decoded.clamped()
+        if let decoded = try? JSONDecoder().decode(TrackTapConfig.self, from: data) {
+            return decoded.clamped()
+        }
+        let backupURL = url.appendingPathExtension("corrupt")
+        if !FileManager.default.fileExists(atPath: backupURL.path) {
+            try? data.write(to: backupURL, options: .atomic)
+        }
+        return TrackTapConfig()
     }
 
     public static func save(_ config: TrackTapConfig, to url: URL = defaultURL) throws {

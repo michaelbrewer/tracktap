@@ -29,11 +29,19 @@ public struct SuppressionState: Sendable, Equatable {
     public var trackingEdge: Bool
     public var freezeCursor: Bool
     public var suppressClicks: Bool
+    /// Monotonic uptime deadline (`ProcessInfo.systemUptime` / touch timestamp) until which stray post-tap clicks are swallowed even after fingers lift.
+    public var suppressClicksUntil: TimeInterval
 
-    public init(trackingEdge: Bool = false, freezeCursor: Bool = false, suppressClicks: Bool = false) {
+    public init(
+        trackingEdge: Bool = false,
+        freezeCursor: Bool = false,
+        suppressClicks: Bool = false,
+        suppressClicksUntil: TimeInterval = 0
+    ) {
         self.trackingEdge = trackingEdge
         self.freezeCursor = freezeCursor
         self.suppressClicks = suppressClicks
+        self.suppressClicksUntil = suppressClicksUntil
     }
 }
 
@@ -275,7 +283,13 @@ public struct GestureEngine: Sendable {
                   !current.edgeLocked else { return false }
             return true
         }()
-        let suppress = freeze || secondTapInSameCorner || timestamp < suppressClicksUntil
-        suppression = SuppressionState(trackingEdge: trackingEdge, freezeCursor: freeze, suppressClicks: suppress)
+        let suppress = freeze || secondTapInSameCorner
+        let deadline = timestamp < suppressClicksUntil ? suppressClicksUntil : 0
+        suppression = SuppressionState(
+            trackingEdge: trackingEdge,
+            freezeCursor: freeze,
+            suppressClicks: suppress,
+            suppressClicksUntil: deadline
+        )
     }
 }

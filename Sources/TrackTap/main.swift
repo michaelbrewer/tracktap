@@ -3,10 +3,44 @@ import Foundation
 import TrackTapCore
 import os
 
+private struct TouchRouterState: Sendable {
+    var config: TrackTapConfig
+    var engines: [UInt64: GestureEngine] = [:]
+
+    mutating func process(deviceID: UInt64, contacts: [TouchContact], timestamp: TimeInterval) -> ([GestureEvent], SuppressionState) {
+        var engine = engines[deviceID] ?? GestureEngine(config: config)
+        let events = engine.process(contacts: contacts, timestamp: timestamp)
+        engines[deviceID] = engine
+
+        var combined = SuppressionState()
+        for eng in engines.values {
+            let s = eng.suppression
+            combined.trackingEdge = combined.trackingEdge || s.trackingEdge
+            combined.freezeCursor = combined.freezeCursor || s.freezeCursor
+            combined.suppressClicks = combined.suppressClicks || s.suppressClicks
+            combined.suppressClicksUntil = max(combined.suppressClicksUntil, s.suppressClicksUntil)
+        }
+        return (events, combined)
+    }
+
+    mutating func updateConfig(_ newConfig: TrackTapConfig) {
+        config = newConfig
+        for key in engines.keys {
+            engines[key]?.updateConfig(newConfig)
+        }
+    }
+
+    mutating func resetAll() {
+        for key in engines.keys {
+            engines[key]?.reset()
+        }
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var config: TrackTapConfig
-    private let engineLock: OSAllocatedUnfairLock<GestureEngine>
+    private let routerLock: OSAllocatedUnfairLock<TouchRouterState>
     private let enabledLock = OSAllocatedUnfairLock(initialState: true)
     private let debugMonitorLock = OSAllocatedUnfairLock(initialState: false)
 
@@ -26,20 +60,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var rightEdgeMenuItem: NSMenuItem?
     private var monitorMenuItem: NSMenuItem?
     private var permissionPollTimer: Timer?
+    private var lastAutoPromptTime: Date = .distantPast
+    private var isRelaunching = false
+    private let launchedAfterAXRelaunch = CommandLine.arguments.contains("--relaunched-for-ax")
 
     override init() {
         let loaded = ConfigStore.load()
         self.config = loaded
-        self.engineLock = OSAllocatedUnfairLock(initialState: GestureEngine(config: loaded))
+        self.routerLock = OSAllocatedUnfairLock(initialState: TouchRouterState(config: loaded))
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        settingsController = SettingsWindowController(config: config) { [weak self] updated in
-            self?.applyConfig(updated)
-        }
+        let axGranted = EventSuppressor.hasAccessibilityPermission(prompt: false)
+        settingsController = SettingsWindowController(
+            config: config,
+            accessibilityGranted: axGranted,
+            onChange: { [weak self] updated in
+                self?.applyConfig(updated)
+            },
+            onOpenAccessibility: { [weak self] in
+                self?.requestAccessibility()
+            },
+            onRelaunch: { [weak self] in
+                self?.relaunchApp(reopenSettings: true, markAutoRelaunch: false)
+            }
+        )
         setupMenuBar()
         startTouchListening()
+
+        // Open Settings before checking Accessibility so auto-relaunch knows whether Settings was visible.
+        if CommandLine.arguments.contains("--configure") {
+            openSettings()
+        }
         syncAccessibilityTap()
 
         // Restart multitouch listener after sleep/wake so trackpad frames don't stall
@@ -50,16 +103,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil
         )
 
-        // Poll briefly so granting Accessibility in System Settings activates CGEventTap automatically
-        permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+        // Poll lightly so granting or revoking Accessibility in System Settings updates live
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            DispatchQueue.main.async {
                 self?.syncAccessibilityTap()
             }
         }
-
-        if CommandLine.arguments.contains("--configure") {
-            openSettings()
-        }
+        timer.tolerance = 0.5
+        permissionPollTimer = timer
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -151,6 +202,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        let restartItem = NSMenuItem(title: "Relaunch TrackTap", action: #selector(relaunchFromMenu), keyEquivalent: "r")
+        restartItem.target = self
+        menu.addItem(restartItem)
+
         let quitItem = NSMenuItem(title: "Quit TrackTap", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -182,27 +237,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyConfig(_ newConfig: TrackTapConfig) {
         let clamped = newConfig.clamped()
         self.config = clamped
-        engineLock.withLock { $0.updateConfig(clamped) }
+        routerLock.withLock { $0.updateConfig(clamped) }
         suppressor.updateSuppression(SuppressionState())
         refreshConfigMenuItems()
-        try? ConfigStore.save(clamped)
+        do {
+            try ConfigStore.save(clamped)
+        } catch {
+            hud.showGuidance(title: "Could Not Save Config", detail: error.localizedDescription, symbol: "exclamationmark.triangle.fill")
+        }
     }
 
     private func startTouchListening() {
-        let engineLock = self.engineLock
+        let routerLock = self.routerLock
         let enabledLock = self.enabledLock
         let debugMonitorLock = self.debugMonitorLock
         let suppressor = self.suppressor
 
-        let count = bridge.start { [weak self] contacts, timestamp in
+        let count = bridge.start { [weak self] deviceID, contacts, timestamp in
             guard enabledLock.withLock({ $0 }) else {
                 suppressor.updateSuppression(SuppressionState())
                 return
             }
 
-            let (events, suppression) = engineLock.withLock { engine -> ([GestureEvent], SuppressionState) in
-                let ev = engine.process(contacts: contacts, timestamp: timestamp)
-                return (ev, engine.suppression)
+            let (events, suppression) = routerLock.withLock { router in
+                router.process(deviceID: deviceID, contacts: contacts, timestamp: timestamp)
             }
 
             suppressor.updateSuppression(suppression)
@@ -214,7 +272,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? active.first.map { String(format: " %dF %.2f,%.2f", active.count, $0.x, $0.y) } ?? ""
                     : nil
 
-                Task { @MainActor [weak self] in
+                // Serial FIFO dispatch on main queue guarantees volume/brightness deltas precede *SwipeEnded.
+                DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     if let debugText {
                         self.statusItem?.button?.title = debugText
@@ -268,32 +327,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     corner: corner.rawValue,
                     symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
                 )
-            } else {
-                MediaKeyController.send(.mute)
+            } else if MediaKeyController.send(.mute) {
                 hud.showAction(title: MediaControl.mute.label, corner: corner.rawValue, symbol: MediaControl.mute.symbolName)
+            } else {
+                guideMissingAccessibility(for: MediaControl.mute.label)
             }
         case .media(let control):
-            MediaKeyController.send(control)
-            hud.showAction(title: control.label, corner: corner.rawValue, symbol: control.symbolName)
+            if MediaKeyController.send(control) {
+                hud.showAction(title: control.label, corner: corner.rawValue, symbol: control.symbolName)
+            } else {
+                guideMissingAccessibility(for: control.label)
+            }
+        }
+    }
+
+    private func guideMissingAccessibility(for feature: String) {
+        hud.showGuidance(
+            title: "Enable Accessibility for \(feature)",
+            detail: "Opening Privacy & Security → Accessibility…"
+        )
+        let now = Date()
+        if now.timeIntervalSince(lastAutoPromptTime) >= 15 {
+            lastAutoPromptTime = now
+            openSettings()
+            requestAccessibility()
         }
     }
 
     private func syncAccessibilityTap() {
-        let granted = EventSuppressor.hasAccessibilityPermission(prompt: false)
+        let axTrusted = EventSuppressor.isAXTrusted
+        let canPost = EventSuppressor.canPostEvents
+
+        // macOS caches CGPreflightPostEventAccess() per process; auto-relaunch once when AX flips on so PostEvent activates immediately.
+        if axTrusted && !canPost && !launchedAfterAXRelaunch && !isRelaunching && Bundle.main.bundleURL.pathExtension == "app" {
+            relaunchApp(reopenSettings: settingsController?.isVisible == true, markAutoRelaunch: true)
+            return
+        }
+
+        let granted = axTrusted && canPost
+        settingsController?.updateAccessibilityStatus(granted)
         if granted {
-            if !suppressor.isRunning {
-                _ = suppressor.start()
-            }
-            accessibilityMenuItem?.title = "Accessibility: Granted (cursor freeze active)"
-            accessibilityMenuItem?.isEnabled = false
+            let active = suppressor.isRunning || suppressor.start()
+            accessibilityMenuItem?.title = active
+                ? "Accessibility: Granted (cursor freeze active)"
+                : "Accessibility: Granted (event tap unavailable)"
+            accessibilityMenuItem?.isEnabled = !active
         } else {
-            accessibilityMenuItem?.title = "Grant Accessibility (freezes cursor on swipe)…"
+            if suppressor.isRunning {
+                suppressor.stop()
+            }
+            accessibilityMenuItem?.title = "Grant Accessibility (media keys & cursor freeze)…"
             accessibilityMenuItem?.isEnabled = true
         }
     }
 
     @objc private func handleSystemWake() {
-        engineLock.withLock { $0.reset() }
+        routerLock.withLock { $0.resetAll() }
         startTouchListening()
     }
 
@@ -304,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         enableMenuItem?.state = nowEnabled ? .on : .off
         if !nowEnabled {
-            engineLock.withLock { $0.reset() }
+            routerLock.withLock { $0.resetAll() }
             suppressor.updateSuppression(SuppressionState())
             statusItem?.button?.title = ""
         }
@@ -312,7 +401,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openSettings() {
-        settingsController?.show(currentConfig: config)
+        let granted = EventSuppressor.hasAccessibilityPermission(prompt: false)
+        settingsController?.show(currentConfig: config, accessibilityGranted: granted)
     }
 
     @objc private func toggleMonitor() {
@@ -339,6 +429,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let corner = Corner(rawValue: raw),
               let action = config.cornerActions[corner] else { return }
         executeCornerAction(action, corner: corner)
+    }
+
+    @objc private func relaunchFromMenu() {
+        relaunchApp(reopenSettings: settingsController?.isVisible == true, markAutoRelaunch: false)
+    }
+
+    private func relaunchApp(reopenSettings: Bool, markAutoRelaunch: Bool) {
+        guard !isRelaunching else { return }
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            hud.showGuidance(title: "Relaunch Required", detail: "Restart TrackTap from terminal to apply permissions.")
+            return
+        }
+        isRelaunching = true
+
+        let bundlePath = Bundle.main.bundlePath
+        var launchArgs = ["--args"]
+        if reopenSettings { launchArgs.append("--configure") }
+        if markAutoRelaunch { launchArgs.append("--relaunched-for-ax") }
+
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        var scriptArgs = ["-c", "sleep 0.35; app=\"$1\"; shift; /usr/bin/open -n \"$app\" \"$@\"", "_", bundlePath]
+        if launchArgs.count > 1 {
+            scriptArgs.append(contentsOf: launchArgs)
+        }
+        task.arguments = scriptArgs
+        do {
+            try task.run()
+            NSApplication.shared.terminate(nil)
+        } catch {
+            isRelaunching = false
+            hud.showGuidance(title: "Could Not Relaunch", detail: "Quit and reopen TrackTap manually.")
+        }
     }
 
     @objc private func quitApp() {

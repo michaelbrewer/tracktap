@@ -32,8 +32,12 @@ private func eventTapCallback(
     }
 
     let eventLoc = (type == .mouseMoved || type == .leftMouseDragged) ? event.location : .zero
+    let now = (type == .leftMouseDown || type == .leftMouseUp) ? ProcessInfo.processInfo.systemUptime : 0
 
     let result: (swallow: Bool, warpTo: CGPoint?) = tapStateLock.withLock { state in
+        let shouldSuppressClick = state.suppression.suppressClicks
+            || (state.suppression.suppressClicksUntil > 0 && now < state.suppression.suppressClicksUntil)
+
         switch type {
         case .mouseMoved, .leftMouseDragged:
             guard state.suppression.freezeCursor else { return (false, nil) }
@@ -42,7 +46,7 @@ private func eventTapCallback(
             let drifted = abs(eventLoc.x - lock.x) > 0.5 || abs(eventLoc.y - lock.y) > 0.5
             return (true, drifted ? lock : nil)
         case .leftMouseDown:
-            if state.suppression.suppressClicks {
+            if shouldSuppressClick {
                 state.swallowedLeftDown = true
                 return (true, nil)
             }
@@ -52,7 +56,7 @@ private func eventTapCallback(
                 state.swallowedLeftDown = false
                 return (true, nil)
             }
-            return (state.suppression.suppressClicks, nil)
+            return (shouldSuppressClick, nil)
         default:
             return (false, nil)
         }
@@ -76,9 +80,21 @@ final class EventSuppressor: @unchecked Sendable {
 
     var isRunning: Bool { machPort != nil }
 
+    static var isAXTrusted: Bool {
+        AXIsProcessTrusted()
+    }
+
+    static var canPostEvents: Bool {
+        CGPreflightPostEventAccess()
+    }
+
     static func hasAccessibilityPermission(prompt: Bool = false) -> Bool {
         let options = ["AXTrustedCheckOptionPrompt": prompt] as CFDictionary
-        return AXIsProcessTrustedWithOptions(options)
+        let axTrusted = AXIsProcessTrustedWithOptions(options)
+        if prompt && !CGPreflightPostEventAccess() {
+            CGRequestPostEventAccess()
+        }
+        return axTrusted && CGPreflightPostEventAccess()
     }
 
     func updateSuppression(_ next: SuppressionState) {

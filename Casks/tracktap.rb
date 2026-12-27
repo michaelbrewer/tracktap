@@ -1,10 +1,10 @@
 cask "tracktap" do
-  version "0.1.0"
-  sha256 "ee217678cd7450686bd11e679c0abbf1e25f40483bb45e39ec94f2877dec7485"
+  version "0.1.1"
+  sha256 "3772bea2f93479ea8024bba6345164c743024b74664be9e63c72dbb4976f18b7"
 
   url "https://github.com/michaelbrewer/tracktap/releases/download/v#{version}/TrackTap-#{version}.dmg"
   name "TrackTap"
-  desc "Trackpad hot corners and edge slides for apps, media, and volume"
+  desc "Trackpad hot corners and edge slides for apps, media, volume, and brightness"
   homepage "https://github.com/michaelbrewer/tracktap"
 
   livecheck do

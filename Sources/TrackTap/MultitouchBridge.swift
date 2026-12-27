@@ -17,7 +17,7 @@ private typealias MTUnregisterCallbackFn = @convention(c) (UnsafeMutableRawPoint
 private typealias MTDeviceStartFn = @convention(c) (UnsafeMutableRawPointer, Int32) -> Void
 private typealias MTDeviceStopFn = @convention(c) (UnsafeMutableRawPointer) -> Void
 
-private let mtHandlerLock = OSAllocatedUnfairLock<(@Sendable ([TouchContact], TimeInterval) -> Void)?>(
+private let mtHandlerLock = OSAllocatedUnfairLock<(@Sendable (UInt64, [TouchContact], TimeInterval) -> Void)?>(
     initialState: nil
 )
 
@@ -47,16 +47,17 @@ private func mtFrameCallback(
         }
     }
 
-    let ts = timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime
+    let deviceID = UInt64(UInt(bitPattern: device))
+    // Use monotonic systemUptime so suppression deadlines match EventSuppressor's clock directly.
+    let ts = ProcessInfo.processInfo.systemUptime
     let handler = mtHandlerLock.withLock { $0 }
-    handler?(contacts, ts)
+    handler?(deviceID, contacts, ts)
     return 0
 }
 
-/// Dynamically loads Apple's private MultitouchSupport.framework and streams raw trackpad touches.
+/// Dynamically loads Apple's private MultitouchSupport.framework and streams raw trackpad touches per device.
 /// shortcut: relies on private MultitouchSupport.framework ABI (MTTouch 96-byte layout), upgrade if macOS changes struct fields.
 final class MultitouchBridge {
-    private var frameworkHandle: UnsafeMutableRawPointer?
     private var createListFn: MTDeviceCreateListFn?
     private var registerFn: MTRegisterCallbackFn?
     private var unregisterFn: MTUnregisterCallbackFn?
@@ -71,7 +72,6 @@ final class MultitouchBridge {
     init() {
         let path = "/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport"
         guard let handle = dlopen(path, RTLD_LAZY) else { return }
-        frameworkHandle = handle
 
         if let s = dlsym(handle, "MTDeviceCreateList") {
             createListFn = unsafeBitCast(s, to: MTDeviceCreateListFn.self)
@@ -95,7 +95,7 @@ final class MultitouchBridge {
     }
 
     @discardableResult
-    func start(onFrame: @escaping @Sendable ([TouchContact], TimeInterval) -> Void) -> Int {
+    func start(onFrame: @escaping @Sendable (UInt64, [TouchContact], TimeInterval) -> Void) -> Int {
         stop()
 
         guard let createListFn, let registerFn, let startFn,

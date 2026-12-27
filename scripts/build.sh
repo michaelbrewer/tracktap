@@ -34,7 +34,7 @@ BUILD_NUMBER="${BUILD_NUMBER:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersi
 
 # Generate AppIcon.icns if missing
 if [[ ! -f "$ROOT/Resources/AppIcon.icns" ]]; then
-    swift "$ROOT/scripts/make-icon.swift" "$ROOT/Resources/AppIcon.icns"
+    swift "$ROOT/scripts/make-icon.swift" "$ROOT/Resources/AppIcon.icns" "$ROOT/Resources/AppIcon-1024.png"
 fi
 
 # Resolve signing identity:

@@ -7,11 +7,23 @@ import UniformTypeIdentifiers
 @MainActor
 final class SettingsModel: ObservableObject {
     @Published var config: TrackTapConfig
+    @Published var accessibilityGranted: Bool
     private let onChange: (TrackTapConfig) -> Void
+    private let onOpenAccessibility: () -> Void
+    private let onRelaunch: () -> Void
 
-    init(config: TrackTapConfig, onChange: @escaping (TrackTapConfig) -> Void) {
+    init(
+        config: TrackTapConfig,
+        accessibilityGranted: Bool,
+        onChange: @escaping (TrackTapConfig) -> Void,
+        onOpenAccessibility: @escaping () -> Void,
+        onRelaunch: @escaping () -> Void
+    ) {
         self.config = config
+        self.accessibilityGranted = accessibilityGranted
         self.onChange = onChange
+        self.onOpenAccessibility = onOpenAccessibility
+        self.onRelaunch = onRelaunch
     }
 
     func apply(_ mutate: (inout TrackTapConfig) -> Void) {
@@ -20,6 +32,14 @@ final class SettingsModel: ObservableObject {
         next = next.clamped()
         config = next
         onChange(next)
+    }
+
+    func openAccessibilitySettings() {
+        onOpenAccessibility()
+    }
+
+    func relaunchApp() {
+        onRelaunch()
     }
 
     func pickApp(for corner: Corner) {
@@ -47,6 +67,22 @@ final class SettingsModel: ObservableObject {
 
     func setMedia(_ control: MediaControl, for corner: Corner) {
         apply { $0.cornerActions[corner] = .media(control) }
+        // Play/Pause, Next, and Previous post HID events that macOS drops until Accessibility is enabled.
+        if control != .mute && !accessibilityGranted {
+            onOpenAccessibility()
+        }
+    }
+
+    func setEdgeEnabled(left: Bool? = nil, right: Bool? = nil) {
+        let turningOn = (left == true && !config.leftEdgeBrightnessEnabled)
+            || (right == true && !config.rightEdgeVolumeEnabled)
+        apply {
+            if let left { $0.leftEdgeBrightnessEnabled = left }
+            if let right { $0.rightEdgeVolumeEnabled = right }
+        }
+        if turningOn && !accessibilityGranted {
+            onOpenAccessibility()
+        }
     }
 
     func clearCorner(_ corner: Corner) {
@@ -73,6 +109,10 @@ private struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if !model.accessibilityGranted {
+                accessibilityBanner
+            }
+
             GroupBox("Corner Double-Tap Actions") {
                 VStack(spacing: 8) {
                     ForEach(Corner.allCases, id: \.self) { corner in
@@ -91,7 +131,7 @@ private struct SettingsView: View {
                         "Left-Edge Vertical Swipe → Brightness",
                         isOn: Binding(
                             get: { model.config.leftEdgeBrightnessEnabled },
-                            set: { enabled in model.apply { $0.leftEdgeBrightnessEnabled = enabled } }
+                            set: { enabled in model.setEdgeEnabled(left: enabled) }
                         )
                     )
 
@@ -99,7 +139,7 @@ private struct SettingsView: View {
                         "Right-Edge Vertical Swipe → Volume",
                         isOn: Binding(
                             get: { model.config.rightEdgeVolumeEnabled },
-                            set: { enabled in model.apply { $0.rightEdgeVolumeEnabled = enabled } }
+                            set: { enabled in model.setEdgeEnabled(right: enabled) }
                         )
                     )
 
@@ -181,7 +221,48 @@ private struct SettingsView: View {
             }
         }
         .padding(16)
-        .frame(width: 460)
+        .frame(width: 468)
+    }
+
+    private var accessibilityBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Accessibility Permission Required")
+                        .font(.callout.weight(.semibold))
+                    Text("Needed for media controls (Play/Pause, Next, Previous), freezing the cursor on edge swipes, and blocking stray corner clicks.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Enable TrackTap in Privacy & Security → Accessibility, then click Relaunch if macOS doesn't apply it automatically. (If an old entry is listed, remove it with − and re-add /Applications/TrackTap.app.)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Relaunch TrackTap") {
+                    model.relaunchApp()
+                }
+                .controlSize(.small)
+                Button("Open Accessibility Settings") {
+                    model.openAccessibilitySettings()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     @ViewBuilder
@@ -242,13 +323,7 @@ private struct SettingsView: View {
     }
 
     private func appIcon(for target: AppTarget) -> NSImage {
-        let path: String
-        if !target.bundleID.isEmpty,
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: target.bundleID) {
-            path = url.path
-        } else {
-            path = target.appPath
-        }
+        let path = AppSwitcher.resolveAppURL(for: target)?.path ?? target.appPath
         return NSWorkspace.shared.icon(forFile: path)
     }
 }
@@ -258,12 +333,35 @@ final class SettingsWindowController {
     private var window: NSWindow?
     private let model: SettingsModel
 
-    init(config: TrackTapConfig, onChange: @escaping (TrackTapConfig) -> Void) {
-        self.model = SettingsModel(config: config, onChange: onChange)
+    var isVisible: Bool {
+        window?.isVisible == true
     }
 
-    func show(currentConfig: TrackTapConfig) {
+    init(
+        config: TrackTapConfig,
+        accessibilityGranted: Bool,
+        onChange: @escaping (TrackTapConfig) -> Void,
+        onOpenAccessibility: @escaping () -> Void,
+        onRelaunch: @escaping () -> Void
+    ) {
+        self.model = SettingsModel(
+            config: config,
+            accessibilityGranted: accessibilityGranted,
+            onChange: onChange,
+            onOpenAccessibility: onOpenAccessibility,
+            onRelaunch: onRelaunch
+        )
+    }
+
+    func updateAccessibilityStatus(_ granted: Bool) {
+        if model.accessibilityGranted != granted {
+            model.accessibilityGranted = granted
+        }
+    }
+
+    func show(currentConfig: TrackTapConfig, accessibilityGranted: Bool) {
         model.config = currentConfig
+        model.accessibilityGranted = accessibilityGranted
 
         if let existing = window {
             NSApp.activate(ignoringOtherApps: true)

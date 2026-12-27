@@ -2,6 +2,8 @@
 
 **Turn the corners and edges of your Mac trackpad into instant app launchers, media keys, and smooth volume/brightness sliders.**
 
+![TrackTap overview showing corner double-tap zones, left-edge brightness swipe, and right-edge volume swipe](docs/screenshots/social-preview.png)
+
 TrackTap is a tiny, offline, native Swift menu-bar utility with zero third-party dependencies.
 
 ## Features
@@ -57,7 +59,7 @@ xattr -dr com.apple.quarantine /Applications/TrackTap.app
 ## Permissions & Privacy
 
 - **100% offline & zero telemetry:** TrackTap makes no network requests and stores only your JSON config in `~/Library/Application Support/TrackTap/config.json`.
-- **No keystroke logging:** Accessibility permission (`System Settings → Privacy & Security → Accessibility`) is used strictly to run a tiny `CGEventTap` in [Sources/TrackTap/EventSuppressor.swift](Sources/TrackTap/EventSuppressor.swift) that swallows `mouseMoved` / `leftMouse*` events only during active edge swipes and corner double-taps, plus posting media key events (`Play/Pause`, `Next`, `Previous`).
+- **No keystroke logging:** Accessibility permission (`System Settings → Privacy & Security → Accessibility`) is used strictly to run a tiny `CGEventTap` in [Sources/TrackTap/EventSuppressor.swift](Sources/TrackTap/EventSuppressor.swift) that swallows `mouseMoved` / `leftMouse*` events only during active edge swipes and corner double-taps, plus posting media key events (`Play/Pause`, `Next`, `Previous`). When you grant Accessibility in System Settings, TrackTap automatically relaunches once so macOS CoreGraphics picks up the new permission immediately.
 - **Private macOS APIs:** Reading global raw trackpad contacts and built-in display brightness uses Apple's private `MultitouchSupport.framework` and `DisplayServices.framework` (loaded dynamically via `dlopen`). Because of this, TrackTap runs unsandboxed and cannot be distributed via the Mac App Store.
 
 ## Packaging & Release

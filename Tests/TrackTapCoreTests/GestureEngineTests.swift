@@ -47,6 +47,10 @@ struct GestureEngineTests {
 
             let second = engine.process(contacts: [], timestamp: 1.27)
             #expect(second == [.cornerDoubleTap(expected)])
+            // Must not leave indefinite click suppression active once fingers lift; uses a finite uptime deadline instead.
+            #expect(engine.suppression.suppressClicks == false)
+            #expect(engine.suppression.suppressClicksUntil > 1.27)
+            #expect(engine.suppression.suppressClicksUntil <= 1.45)
         }
     }
 
@@ -201,10 +205,12 @@ struct GestureEngineTests {
         #expect(reloaded.cornerWidth == 0.35)
         #expect(reloaded.volumeSensitivity == 3.5)
 
-        // Corrupt JSON falls back cleanly to defaults
+        // Corrupt JSON backs up original file and falls back cleanly to defaults
         try Data("{not valid json".utf8).write(to: fileURL)
         let fallback = ConfigStore.load(from: fileURL)
         #expect(fallback == TrackTapConfig())
+        let backupURL = fileURL.appendingPathExtension("corrupt")
+        #expect(FileManager.default.fileExists(atPath: backupURL.path))
     }
 
     @Test("Left-edge vertical swipe locks brightness, freezes cursor, and inward drag cancels")
